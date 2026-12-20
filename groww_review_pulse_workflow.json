@@ -1,0 +1,489 @@
+{
+  "name": "Groww Review Intelligence - Pulse + Fee Explainer (Approval Gated)",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Groww Review Intelligence",
+        "formDescription": "Upload the Groww reviews CSV (columns: index, date, rating, review)",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Reviews CSV",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".csv",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e11f4ce4-67d2-4d98-818b-ff6145083123",
+      "name": "Upload Reviews CSV",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "67ccc91e-ce46-4590-a039-20b1749619ba"
+    },
+    {
+      "parameters": {
+        "jsCode": "const bin = $input.first().binary;\nconst key = Object.keys(bin)[0];\nconst buf = await this.helpers.getBinaryDataBuffer(0, key);\nconst text = buf.toString('utf8').replace(/^\\uFEFF/, '');\n\n// --- robust CSV parser (handles quotes, commas, newlines inside reviews)\nconst rows = []; let row = [], cur = '', q = false;\nfor (let i = 0; i < text.length; i++) {\n  const c = text[i];\n  if (q) {\n    if (c === '\"') { if (text[i+1] === '\"') { cur += '\"'; i++; } else q = false; }\n    else cur += c;\n  } else if (c === '\"') q = true;\n  else if (c === ',') { row.push(cur); cur = ''; }\n  else if (c === '\\n' || c === '\\r') {\n    if (c === '\\r' && text[i+1] === '\\n') i++;\n    row.push(cur); cur = '';\n    if (row.length > 1 || row[0] !== '') rows.push(row);\n    row = [];\n  } else cur += c;\n}\nif (cur !== '' || row.length) { row.push(cur); rows.push(row); }\n\nconst header = rows.shift().map(h => h.trim().toLowerCase());\nconst ix = { id: header.indexOf('index'), date: header.indexOf('date'), rating: header.indexOf('rating'), review: header.indexOf('review') };\nconst data = rows.map((r, n) => ({\n  id: ix.id >= 0 ? r[ix.id] : String(n),\n  date: r[ix.date] || '',\n  rating: Number(r[ix.rating]) || 0,\n  review: (r[ix.review] || '').replace(/\\s+/g, ' ').trim()\n})).filter(r => r.review.length > 15);\n\nconst feeRe = /charge|brok|\\bfees?\\b|hidden|deduct|\\bcut\\b|\\bgst\\b|\\bstt\\b|\\bamc\\b|penalt/i;\nconst shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };\nconst fee = data.filter(r => feeRe.test(r.review));\nconst rest = data.filter(r => !feeRe.test(r.review));\nconst sample = [...shuffle(fee.slice()).slice(0, 100), ...shuffle(rest.slice()).slice(0, 200)];\nconst dates = data.map(r => r.date).filter(Boolean).sort();\n\nreturn [{ json: {\n  total_reviews: data.length,\n  fee_related_count: fee.length,\n  fee_related_pct: Math.round(1000 * fee.length / Math.max(data.length, 1)) / 10,\n  avg_rating: Math.round(100 * data.reduce((s, r) => s + r.rating, 0) / Math.max(data.length, 1)) / 100,\n  date_from: (dates[0] || '').slice(0, 10),\n  date_to: (dates[dates.length - 1] || '').slice(0, 10),\n  sample_size: sample.length,\n  reviews_text: sample.map(r => `[${r.id}] (${r.rating}*) ${r.review.slice(0, 350)}`).join('\\n')\n}}];"
+      },
+      "id": "d5ca2ac8-fc5a-4955-bbd7-c89a298752e4",
+      "name": "Prepare Reviews",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "6dfd4a11-157f-4b45-88a2-def3eaa0fa0c",
+              "name": "my_email",
+              "value": "YOUR_EMAIL@gmail.com",
+              "type": "string"
+            },
+            {
+              "id": "2ed373d4-3774-4a61-81da-c2bced8ebcf6",
+              "name": "doc_url",
+              "value": "PASTE_GOOGLE_DOC_URL_HERE",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "7f8751e9-f143-4970-a0f4-7d1779688e41",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a senior product analyst for Groww, an Indian investing and trading app. Below are Play Store reviews (many are in Hinglish). Each line looks like [id] (rating*) text.\n\nDATA: {{ $json.total_reviews }} reviews from {{ $json.date_from }} to {{ $json.date_to }}; you are shown a sample of {{ $json.sample_size }}.\n\nReturn ONLY valid JSON. No markdown, no commentary. Schema:\n{ \"themes\": [ { \"name\": \"\", \"description\": \"\", \"approx_share_pct\": 0, \"sentiment\": \"negative|mixed|positive\" } ],\n  \"top_3_themes\": [\"\", \"\", \"\"],\n  \"quotes\": [ { \"theme\": \"\", \"quote\": \"\", \"review_id\": \"\" } ],\n  \"fee_confusion\": { \"fee_name\": \"\", \"what_users_misunderstand\": \"\", \"evidence_review_ids\": [ \"\" ] } }\n\nRules:\n1. At most 5 themes. top_3_themes = the 3 that matter most by volume and severity (use exact theme names from the list).\n2. Exactly 3 quotes, each copied WORD FOR WORD, character for character, from one review. Do not translate, fix spelling or shorten with ellipses. Pick quotes from different top themes; keep each under 40 words.\n3. fee_confusion: find ONE fee or charge that users repeatedly misunderstand or are surprised by. Base it only on what the reviews say. Do not use outside knowledge and do not pick a fee that is not discussed in these reviews. Ignore reviews that just praise low fees.\n4. Be specific: say what users believe versus what they find on their statement.\n\nREVIEWS:\n{{ $json.reviews_text }}"
+      },
+      "id": "e53b3b89-38f5-424d-bc87-76946e1b7b38",
+      "name": "Analyze Reviews",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini"
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "cafd0bd6-8322-4e79-82d3-242138d8a9f6",
+      "name": "OpenAI Model A",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://groww.in/pricing",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (X11; Linux x86_64)"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "6e00c094-8f84-4b26-9587-ade513b4862c",
+      "name": "Fetch Official Fee Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "function parseJson(t) {\n  const s = String(t || '').replace(/```json|```/g, '').trim();\n  return JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1));\n}\nconst prep = $('Prepare Reviews').first().json;\nconst analysis = parseJson($('Analyze Reviews').first().json.text);\n\n// check every quote really exists in the reviews we sent\nconst src = prep.reviews_text;\n(analysis.quotes || []).forEach(q => { q.verified = src.includes(String(q.quote || '').trim()); });\n\nlet page = String($json.data || '');\npage = page.replace(/<script[\\s\\S]*?<\\/script>/gi, ' ').replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n           .replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 5000);\n\nconst today = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });\n\nreturn [{ json: {\n  analysis,\n  analysis_json: JSON.stringify(analysis, null, 1),\n  page_text: page,\n  page_fetched: page.length > 300,\n  today,\n  stats: `${prep.total_reviews} reviews, ${prep.date_from} to ${prep.date_to}, avg rating ${prep.avg_rating}, ${prep.fee_related_pct}% mention a charge/fee keyword`\n}}];"
+      },
+      "id": "73447288-e9c9-4ed2-a3df-731208ea3c48",
+      "name": "Build Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are writing for a Product team and a Support team at Groww. Today is {{ $json.today }}.\n\nREVIEW INSIGHTS (JSON):\n{{ $json.analysis_json }}\n\nDATA CONTEXT: {{ $json.stats }}\n\nVERIFIED FACTS FROM GROWW OFFICIAL PAGES (groww.in/pricing and Groww help centre):\n- Account opening and demat maintenance charges: Rs 0.\n- Equity brokerage: Rs 20 or 0.1% of the order value per executed order, whichever is lower, minimum Rs 5. Charged per executed order, so a buy and a sell are separate orders.\n- Regulatory and statutory charges are listed separately from brokerage and are applied on top: STT (securities transaction tax), stamp duty, exchange transaction charges, and other regulatory fees.\n- STT: intraday 0.025% on the sell side; delivery 0.1% on both buy and sell.\n- GST at 18% applies to the charges that attract it (see the charges report on Groww).\n- Auto square-off of open intraday positions by the system carries a Rs 50 per position charge.\n\nOFFICIAL PAGE TEXT FETCHED TODAY (may be empty or messy; if it conflicts with the facts above, trust this page):\n{{ $json.page_text }}\n\nTASK. Return ONLY valid JSON, no markdown fences:\n{ \"weekly_pulse\": \"...\", \"explanation_bullets\": [\"...\", \"...\"] }\n\nweekly_pulse: 250 words or fewer, markdown, exactly these sections:\n**Top themes** - the 3 top themes, one line each with why it matters.\n**User voice** - the 3 quotes from the JSON, verbatim, each with its theme.\n**Key observation** - 2-3 sentences on what is going wrong or trending, and how the fee confusion fits in. Use only numbers present in the data above.\n**Action ideas** - exactly 3 numbered, concrete actions for the product team, each tied to a theme.\n\nexplanation_bullets: at most 6 strings. Neutral, facts-only tone. Explain the fee named in fee_confusion and directly clear up what users misunderstand. Use only the verified facts and the page text. No opinions, no comparison with other brokers, no promises, no advice. Do not include links or a date line; those are added separately."
+      },
+      "id": "67cd9ff1-1724-4711-85e4-4839b164f84a",
+      "name": "Write Pulse and Explainer",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini"
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "005f12e0-9a89-42cf-8ed8-5f1ee1ac0365",
+      "name": "OpenAI Model B",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        1440,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function parseJson(t) {\n  const s = String(t || '').replace(/```json|```/g, '').trim();\n  return JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1));\n}\nconst out = parseJson($json.text);\nconst ctx = $('Build Context').first().json;\nconst a = ctx.analysis;\nconst date = ctx.today;\n\nconst links = [\n  'https://groww.in/pricing',\n  'https://groww.in/help/stocks,-f&o,-ipo-&-mtf/sx-pricing/what-is-the-charge-for-buy-order-delivery'\n];\nconst bullets = (out.explanation_bullets || []).slice(0, 6);\nconst pulse = String(out.weekly_pulse || '').trim();\nconst words = pulse.split(/\\s+/).length;\nconst topThemes = (a.top_3_themes || []).join(' | ');\nconst feeIssue = `${a.fee_confusion.fee_name} - ${a.fee_confusion.what_users_misunderstand}`;\n\nconst explainer = bullets.map(b => '- ' + b).join('\\n')\n  + '\\n\\nOfficial sources:\\n' + links.join('\\n') + '\\nLast checked: ' + date;\n\nconst warnings = [];\nif (words > 250) warnings.push(`Pulse is ${words} words (limit 250)`);\nif ((a.quotes || []).some(q => !q.verified)) warnings.push('A quote could not be matched verbatim in the CSV sample - check before approving');\nif (!ctx.page_fetched) warnings.push('Official page could not be fetched; explainer used built-in verified facts only');\n\nconst doc_entry = [\n  '==============================',\n  `date: ${date}`,\n  `top_themes: ${topThemes}`,\n  `weekly_pulse:\\n${pulse}`,\n  `identified_fee_issue: ${feeIssue}`,\n  `explanation_bullets:\\n${bullets.map(b => '- ' + b).join('\\n')}`,\n  `source_links: ${links.join(' , ')}`,\n  ''\n].join('\\n');\n\nconst email_subject = `Weekly Product Pulse + Customer Clarification - ${date}`;\nconst email_body = `WEEKLY PRODUCT PULSE\\n\\n${pulse}\\n\\n----------\\nFEE EXPLANATION (reusable support snippet)\\n\\n${explainer}\\n`;\n\nconst approval_message =\n  `Please review. Approve = append to Google Doc + create Gmail draft (nothing is sent). Reject = stop.\\n\\n`\n  + (warnings.length ? `WARNINGS: ${warnings.join(' ; ')}\\n\\n` : '')\n  + `DATA: ${ctx.stats}\\n\\n`\n  + `TOP THEMES: ${topThemes}\\n\\nWEEKLY PULSE (${words} words)\\n${pulse}\\n\\n`\n  + `FEE ISSUE: ${feeIssue}\\n\\nFEE EXPLAINER\\n${explainer}`;\n\nreturn [{ json: { date, topThemes, feeIssue, pulse, words, explainer, doc_entry, email_subject, email_body, approval_message, warnings } }];"
+      },
+      "id": "f9dc1e43-d26d-49be-be9f-acc106203fc7",
+      "name": "Parse Outputs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendAndWait",
+        "sendTo": "={{ $('Config').first().json.my_email }}",
+        "subject": "=APPROVAL NEEDED: Weekly Product Pulse + Fee Explainer - {{ $json.date }}",
+        "message": "={{ $json.approval_message }}",
+        "responseType": "approval",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Approve",
+            "disapproveLabel": "Reject"
+          }
+        },
+        "options": {}
+      },
+      "id": "3c2acbd7-bf25-4d1b-ae84-45dbd86ac186",
+      "name": "APPROVAL GATE - Send and Wait",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "31e374bf-5330-466c-898f-887109b5bcb7",
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "52993b74-c0c5-4e52-aa3e-6a48a4e7976b",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2160,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentURL": "={{ $('Config').first().json.doc_url }}",
+        "actionsUi": {
+          "actionFields": [
+            {
+              "action": "insert",
+              "text": "={{ $('Parse Outputs').first().json.doc_entry }}",
+              "locationChoice": "endOfSegmentLocation"
+            }
+          ]
+        }
+      },
+      "id": "663de157-46df-4352-9e0f-f30ad50f8566",
+      "name": "Append to Google Doc",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ $('Parse Outputs').first().json.email_subject }}",
+        "emailType": "text",
+        "message": "={{ $('Parse Outputs').first().json.email_body }}",
+        "options": {
+          "sendTo": "={{ $('Config').first().json.my_email }}"
+        }
+      },
+      "id": "93369b78-2794-4c15-83bf-6c30f1c119ca",
+      "name": "Create Gmail Draft (no send)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "b5790679-a574-4707-a80c-b7250dc5a9ba",
+      "name": "Rejected - Stop",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Groww Review Pulse - setup\n1. Attach credentials: OpenAI (both model nodes), Gmail OAuth (approval + draft), Google Docs OAuth.\n2. Open **Config**: set your email and the Google Doc URL.\n3. Execute workflow -> open the form URL -> upload reviews CSV.\n4. Check your inbox: click Approve (MCP approval gate).\n5. Doc gets the entry appended; Gmail draft is created (never sent).",
+        "height": 200,
+        "width": 560
+      },
+      "id": "39c56116-1000-41bb-a3a2-1aca025db287",
+      "name": "README - Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -120
+      ]
+    }
+  ],
+  "connections": {
+    "Upload Reviews CSV": {
+      "main": [
+        [
+          {
+            "node": "Prepare Reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Reviews": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Analyze Reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Model A": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Analyze Reviews",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Reviews": {
+      "main": [
+        [
+          {
+            "node": "Fetch Official Fee Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Official Fee Page": {
+      "main": [
+        [
+          {
+            "node": "Build Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Context": {
+      "main": [
+        [
+          {
+            "node": "Write Pulse and Explainer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Model B": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Write Pulse and Explainer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Pulse and Explainer": {
+      "main": [
+        [
+          {
+            "node": "Parse Outputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Outputs": {
+      "main": [
+        [
+          {
+            "node": "APPROVAL GATE - Send and Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "APPROVAL GATE - Send and Wait": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Append to Google Doc",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rejected - Stop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append to Google Doc": {
+      "main": [
+        [
+          {
+            "node": "Create Gmail Draft (no send)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
